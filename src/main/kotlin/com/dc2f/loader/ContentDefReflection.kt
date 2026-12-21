@@ -234,7 +234,7 @@ class ContentDefPropertyReflectionPrimitive(
 enum class PrimitiveType(vararg val clazz: KClass<*>) {
     Boolean(kotlin.Boolean::class),
     String(kotlin.String::class, Slug::class),
-    //    Integer(Integer::class),
+    Integer(kotlin.Int::class),
     ZonedDateTime(java.time.ZonedDateTime::class),
     Unknown(Any::class)
 
