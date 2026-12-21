@@ -1,7 +1,7 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 
-val jacksonVersion = "2.9.9"
+val jacksonVersion = "2.23.1"
 
 group = "com.dc2f"
 // One number across dc2f.kt, dc2f-common and dc2f-edit-api: the two siblings
@@ -194,12 +194,13 @@ dependencies {
     implementation("net.coobird:thumbnailator:0.4.14")
 
     // yaml deserialize
-    api("com.fasterxml.jackson.core:jackson-annotations:$jacksonVersion")
+    // Jackson annotations use the minor version from 2.20 onward.
+    api("com.fasterxml.jackson.core:jackson-annotations:2.23")
     api("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:$jacksonVersion")
 
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:$jacksonVersion")
-    implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:$jacksonVersion")
     implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-yaml:$jacksonVersion")
+    implementation("org.yaml:snakeyaml:2.7")
     implementation("com.fasterxml.jackson.module:jackson-module-mrbean:$jacksonVersion")
 
 //    implementation("cglib:cglib:3.2.12")

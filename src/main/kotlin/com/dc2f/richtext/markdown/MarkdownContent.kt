@@ -7,6 +7,7 @@ import com.dc2f.richtext.RichTextContext
 import com.dc2f.util.readString
 import com.dc2f.util.substringBefore
 import com.dc2f.util.toStringReflective
+import com.fasterxml.jackson.annotation.JsonCreator
 import com.vladsch.flexmark.ext.admonition.AdmonitionExtension
 import com.vladsch.flexmark.ext.anchorlink.AnchorLinkExtension
 import com.vladsch.flexmark.ext.enumerated.reference.EnumeratedReferenceExtension
@@ -190,7 +191,9 @@ class MarkdownMacroRenderer(@Suppress("UNUSED_PARAMETER") options: DataHolder) :
 }
 
 @PropertyType("md")
-class Markdown(private val content: String) : ParsableObjectDef, RichText, ValidationRequired {
+class Markdown @JsonCreator(mode = JsonCreator.Mode.DELEGATING) constructor(
+    private val content: String
+) : ParsableObjectDef, RichText, ValidationRequired {
 
     companion object : Parsable<Markdown> {
         override fun parseContent(

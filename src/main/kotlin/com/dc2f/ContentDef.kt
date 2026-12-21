@@ -3,6 +3,7 @@ package com.dc2f
 import com.dc2f.render.*
 import com.dc2f.richtext.markdown.ValidationRequired
 import com.dc2f.util.*
+import com.fasterxml.jackson.annotation.JsonCreator
 import com.fasterxml.jackson.annotation.JsonIgnore
 import mu.KotlinLogging
 import net.coobird.thumbnailator.Thumbnails
@@ -53,7 +54,9 @@ interface Renderable : ObjectDef {
     fun renderContent(renderContext: RenderContext<*>, arguments: Any? = null): String
 }
 
-class Slug private constructor(private val value: String) : ObjectDef, ValidationRequired {
+class Slug @JsonCreator(mode = JsonCreator.Mode.DELEGATING) private constructor(
+    private val value: String
+) : ObjectDef, ValidationRequired {
     val slug: String get() = value
 
     override fun validate(loaderContext: LoaderContext, parent: LoadedContent<*>): String? {
@@ -123,13 +126,9 @@ interface Parsable<T : ParsableObjectDef> {
 }
 
 // TODO: Maybe find a way to enforce the type of content which can be referenced?
-class ContentReference(private val contentPathValue: String) : ObjectDef, ValidationRequired,
-    WithRenderPathOverride {
-
-//    @JsonCreator
-//    constructor(path: String) : this(ContentPath.parse(path))
-
-    //    lateinit var referencedContentPath: ContentPath
+class ContentReference @JsonCreator(mode = JsonCreator.Mode.DELEGATING) constructor(
+    private val contentPathValue: String
+) : ObjectDef, ValidationRequired, WithRenderPathOverride {
     @Transient
     lateinit var referencedContent: ContentDef
 

@@ -4,6 +4,7 @@ import com.dc2f.*
 import com.dc2f.render.RenderContext
 import com.dc2f.richtext.markdown.ValidationRequired
 import com.dc2f.util.readString
+import com.fasterxml.jackson.annotation.JsonCreator
 import com.mitchellbosecke.pebble.PebbleEngine
 import com.mitchellbosecke.pebble.extension.*
 import com.mitchellbosecke.pebble.extension.Function
@@ -65,7 +66,7 @@ class PebbleRenderExtension : AbstractExtension() {
 }
 
 @PropertyType("peb")
-class Pebble(
+class Pebble @JsonCreator(mode = JsonCreator.Mode.DELEGATING) constructor(
     private val content: String
 ) : RichText, ParsableObjectDef, ValidationRequired {
 
