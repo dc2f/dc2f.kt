@@ -8,6 +8,9 @@ import com.dc2f.util.readString
 import com.dc2f.util.substringBefore
 import com.dc2f.util.toStringReflective
 import com.fasterxml.jackson.annotation.JsonCreator
+import com.vladsch.flexmark.ast.AnchorRefTarget
+import com.vladsch.flexmark.ast.HtmlBlock
+import com.vladsch.flexmark.ast.HtmlInline
 import com.vladsch.flexmark.ext.admonition.AdmonitionExtension
 import com.vladsch.flexmark.ext.anchorlink.AnchorLinkExtension
 import com.vladsch.flexmark.ext.enumerated.reference.EnumeratedReferenceExtension
@@ -29,6 +32,8 @@ import com.vladsch.flexmark.util.data.MutableDataHolder
 import com.vladsch.flexmark.util.data.MutableDataSet
 import com.vladsch.flexmark.util.data.NullableDataKey
 import com.vladsch.flexmark.util.html.Attributes
+import io.ktor.http.URLDecodeException
+import io.ktor.http.decodeURLPart
 import mu.KotlinLogging
 import org.apache.commons.beanutils.PropertyUtils
 import org.springframework.expression.spel.standard.SpelExpressionParser
@@ -60,6 +65,8 @@ interface ValidationRequired {
 val LOADER_CONTEXT = NullableDataKey<LoaderContext>("LOADER_CONTEXT", null)
 val PARENT = NullableDataKey<ObjectDef?>("PARENT", null as ObjectDef?)
 val RENDER_CONTEXT = NullableDataKey<RenderContext<*>>("RENDER_CONTEXT", null as RenderContext<*>?)
+/** Set if the markdown is rendered outside of its own page, so `#section` has to link to that page. */
+private val SECTION_PAGE = NullableDataKey<ContentDef>("SECTION_PAGE", null as ContentDef?)
 
 class ValidationException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -95,14 +102,38 @@ class Dc2fLinkResolver(val context: LinkResolverBasicContext): LinkResolver {
                         LinkStatus.VALID)
                 }
 
+                val pageUrl = link.url.substringBefore('#')
+                val section = link.url.substringAfter('#', "").takeIf { link.url.contains('#') }
+                if (section != null && section.isEmpty()) {
+                    throw ValidationException("Invalid link to {${link.url}}: the name of the section is missing.")
+                }
+
+                if (pageUrl.contains('?')) {
+                    throw ValidationException("Invalid link to {${link.url}}: a link to a page can't have a query.")
+                }
+
+                if (section != null && pageUrl.isEmpty()) {
+                    if (renderContext == null) {
+                        (parent as? ContentDef)?.let { validateSection(loaderContext, link, it, section) }
+                        return link
+                    }
+                    val sectionPage = SECTION_PAGE[context.options]
+                    return link.withStatus(LinkStatus.VALID)
+                        .withUrl(sectionPage?.let { renderContext.href(it) }.orEmpty() + "#$section")
+                }
+
                 val parentContentPath = parent?.let { loaderContext.findContentPath(it) }
 
-                val linkedContent = loaderContext.contentByPath[parentContentPath?.resolve(link.url) ?: ContentPath.parse(link.url)]
+                val linkedContent = loaderContext.contentByPath[parentContentPath?.resolve(pageUrl) ?: ContentPath.parse(pageUrl)]
                     ?: throw ValidationException("Invalid link to {${link.url}}: ${link.toStringReflective()}")
+
+                if (section != null && renderContext == null) {
+                    validateSection(loaderContext, link, linkedContent, section)
+                }
 
                 return renderContext?.let { //renderContext ->
                     val l = link.withStatus(LinkStatus.VALID)
-                        .withUrl(renderContext.href(linkedContent))
+                        .withUrl(renderContext.href(linkedContent) + section?.let { "#$it" }.orEmpty())
                         .withTitle(renderContext.theme.renderLinkTitle(linkedContent))
                     // crazy workaround to get the "title" attribute into the rendered output.
                     // (CoreNodeRenderer#858 / render(Link node, NodeRendererContext context, HtmlWriter html))
@@ -125,6 +156,26 @@ class Dc2fLinkResolver(val context: LinkResolverBasicContext): LinkResolver {
         logger.debug { "We need to resolve link ${link.toStringReflective()} for $node" }
         // absolute links are kept as they are...
         return link
+    }
+
+    /** All content is loaded before the validation starts, so [page] can come after the link to it. */
+    private fun validateSection(loaderContext: LoaderContext, link: ResolvedLink, page: ContentDef, section: String) {
+        val pagePath = loaderContext.findContentPath(page)
+        val sectionIds = loaderContext.findSectionIds(page)
+        if (sectionIds == null) {
+            logger.warn { "Unable to check the section of the link to {${link.url}}, '$pagePath' is not only markdown." }
+            return
+        }
+        val decodedSection = try {
+            section.decodeURLPart()
+        } catch (e: URLDecodeException) {
+            section
+        }
+        if (section !in sectionIds && decodedSection !in sectionIds) {
+            throw ValidationException(
+                "Invalid link to {${link.url}}: There is no section '$section' in '$pagePath', only: ${sectionIds.joinToString()}"
+            )
+        }
     }
 
 }
@@ -235,7 +286,35 @@ class Markdown @JsonCreator(mode = JsonCreator.Mode.DELEGATING) constructor(
                 options
             ).build()
         }
+
+        /** `id="…"` of any HTML element, or `<a name="…">`. */
+        private val HTML_ID = Regex(
+            """(?:\sid|<a\s(?:[^>]*\s)?name)\s*=\s*["']?([^"'\s>]+)""",
+            RegexOption.IGNORE_CASE
+        )
     }
+
+    /** The content this markdown belongs to, known after validation. */
+    @Transient
+    private var page: ContentDef? = null
+
+    @delegate:Transient
+    private val sectionIdSet by lazy {
+        val document = parser.parse(content)
+        // This is what HtmlRenderer uses to generate the ids of the headings.
+        HeaderIdGenerator.Factory().create().generateIds(document)
+        document.descendants.flatMap { node ->
+            when (node) {
+                is AnchorRefTarget -> listOf(node.anchorRefId)
+                is HtmlBlock, is HtmlInline ->
+                    HTML_ID.findAll(node.chars).map { it.groupValues[1] }.toList()
+                else -> emptyList()
+            }
+        }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    /** The ids of all headings, and of HTML elements which are written directly in the markdown. */
+    internal fun sectionIds(): Set<String> = sectionIdSet
 
     val rawContent get() = content
     override fun rawContent(): String = content
@@ -245,22 +324,28 @@ class Markdown @JsonCreator(mode = JsonCreator.Mode.DELEGATING) constructor(
         return parser.parse(content)
     }
 
-    private fun renderer(renderContext: RenderContext<*>?, loaderContext: LoaderContext, asInlineContent: Boolean = false) =
+    private fun renderer(renderContext: RenderContext<*>?, loaderContext: LoaderContext, asInlineContent: Boolean = false, sectionPage: ContentDef? = null) =
         HtmlRenderer.builder(
             MutableDataSet(options)
                 .set(LOADER_CONTEXT, loaderContext)
-                .set(PARENT, renderContext?.node)
+                // Relative links are validated against the page of the markdown, so resolve them the same way.
+                .set(PARENT, sectionPage ?: renderContext?.node)
                 .set(RENDER_CONTEXT, renderContext)
+                .set(SECTION_PAGE, sectionPage)
                 .set(HtmlRenderer.NO_P_TAGS_USE_BR, asInlineContent)
         ).build()
 
-    fun renderedContent(context: RenderContext<*>, content: String = this.content, asInlineContent: Boolean = false): String {
+    fun renderedContent(context: RenderContext<*>, content: String = this.content, asInlineContent: Boolean = false): String =
+        renderedContent(context, content, asInlineContent, sectionPage = null)
+
+    private fun renderedContent(context: RenderContext<*>, content: String, asInlineContent: Boolean, sectionPage: ContentDef?): String {
         val doc = parsedContent(context.renderer.loaderContext, content = content)
 
         return renderer(
             context,
             context.renderer.loaderContext,
-            asInlineContent = asInlineContent
+            asInlineContent = asInlineContent,
+            sectionPage = sectionPage
         ).render(doc)
             .let { html ->
                 if (asInlineContent) {
@@ -282,11 +367,13 @@ class Markdown @JsonCreator(mode = JsonCreator.Mode.DELEGATING) constructor(
         val summarySource = content.substringBefore("<!--more-->") {
             content.split(Regex("""\r\n\r\n|\n\n|\r\r"""), 2).first()
         }
-        return renderedContent(context, content = summarySource)
+        // The section might not be part of the summary, or the summary might be shown on another page.
+        return renderedContent(context, summarySource, asInlineContent = false, sectionPage = page)
     }
 
 
     override fun validate(loaderContext: LoaderContext, parent: LoadedContent<*>): String? {
+        page = parent.content as? ContentDef
         return try {
             HtmlRenderer.builder(
                 MutableDataSet(options)

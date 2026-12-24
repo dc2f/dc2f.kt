@@ -133,11 +133,14 @@ class ContentReference @JsonCreator(mode = JsonCreator.Mode.DELEGATING) construc
     lateinit var referencedContent: ContentDef
 
     override fun validate(loaderContext: LoaderContext, parent: LoadedContent<*>): String? {
-        val referencedContentPath = parent.metadata.path.resolve(contentPathValue)
-        referencedContent = loaderContext.contentByPath[referencedContentPath]
-            ?: return "Invalid content path: $referencedContentPath"
+        referencedContent = findReferencedContent(loaderContext, parent.metadata.path)
+            ?: return "Invalid content path: ${parent.metadata.path.resolve(contentPathValue)}"
         return null
     }
+
+    /** Like [referencedContent], but also works before this reference is validated. */
+    internal fun findReferencedContent(loaderContext: LoaderContext, parentPath: ContentPath): ContentDef? =
+        loaderContext.contentByPath[parentPath.resolve(contentPathValue)]
 
     fun referencedContentPath(loaderContext: LoaderContext) =
         loaderContext.findContentPath(referencedContent)

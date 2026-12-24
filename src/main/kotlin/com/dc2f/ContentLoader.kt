@@ -5,6 +5,8 @@ import com.dc2f.git.GitInfoLoaderCmd
 import com.dc2f.loader.ContentDefPropertyReflectionNested
 import com.dc2f.loader.ContentDefReflection
 import com.dc2f.loader.TolerantZonedDateTime
+import com.dc2f.richtext.RichText
+import com.dc2f.richtext.markdown.Markdown
 import com.dc2f.richtext.markdown.ValidationRequired
 import com.dc2f.util.CacheUtil
 import com.dc2f.util.Timing
@@ -176,7 +178,7 @@ open class AbstractPath<T: AbstractPath<T>>
             return ContentPath.parse(relativePath)
         }
         return ContentPath.fromPathComponents((pathComponents +
-            relativePath.decodedPathComponents)
+            relativePath.trimEnd('/').decodedPathComponents)
             .fold(listOf<String>()) { acc, item ->
                 acc.let {
                     when(item) {
@@ -274,12 +276,14 @@ data class LoaderContext @JvmOverloads constructor(
 
     private val contentByPathMutable = mutableMapOf<ContentPath, ContentDef>()
     val contentByPath get(): Map<ContentPath, ContentDef> = contentByPathMutable
-    private val validatorsCollector: MutableList<(loaderContext: LoaderContext) -> String?> = mutableListOf()
-    private val validators get(): List<(loaderContext: LoaderContext) -> String?> = validatorsCollector
+    /** Validators, with the path of the content they belong to. */
+    private val validators = mutableListOf<Pair<ContentPath, (loaderContext: LoaderContext) -> String?>>()
     val registeredContent = mutableSetOf<ObjectDef>()
     private lateinit var metadataMap: Map<ObjectDef, ContentDefMetadata>
     val metadata get() = metadataMap
     private val contentByFsPath = mutableMapOf<Path, ContentPath>()
+    /** The rich text of each content, without the rich text of its children. */
+    private val richTextByPath = mutableMapOf<ContentPath, MutableList<RichText>>()
     internal val lastLoadingDuration = Timing("loading")
     internal val lastVerifyDuration = Timing("verify")
 
@@ -311,10 +315,13 @@ data class LoaderContext @JvmOverloads constructor(
                 logger.trace { "putting fs path ${parent.metadata.fsPath.toAbsolutePath()}"}
                 contentByFsPath.putIfAbsent(parent.metadata.fsPath.toAbsolutePath(), parent.metadata.path)
             }
+            if (content is RichText) {
+                richTextByPath.getOrPut(parent.metadata.path) { mutableListOf() }.add(content)
+            }
             if (content is ValidationRequired) {
-                validatorsCollector.add { loaderContext: LoaderContext ->
+                validators.add(parent.metadata.path to { loaderContext: LoaderContext ->
                     content.validate(loaderContext, parent)?.let { "${parent.metadata.path} (${parent.metadata.fsPath}): $it" }
-                }
+                })
             }
             true
         } else { false}
@@ -322,7 +329,7 @@ data class LoaderContext @JvmOverloads constructor(
     internal fun finishedLoadingStartValidate(metadataMap: Map<ObjectDef, ContentDefMetadata>) {
         this.metadataMap = metadataMap
         phase = LoaderPhase.Validating
-        validators.mapNotNull { it(this) }
+        validators.mapNotNull { (_, validate) -> validate(this) }
             .also { errors ->
                 if (errors.isNotEmpty()) {
                     throw IllegalArgumentException("Error validating content. $errors")
@@ -339,6 +346,38 @@ data class LoaderContext @JvmOverloads constructor(
         }.path
     }
 
+    /** The page where a link to [page] ends up, or null if its redirects lead nowhere. */
+    private fun followRedirects(page: ContentDef): ContentDef? {
+        val visited = mutableSetOf<ContentPath>()
+        var current = page
+        while (true) {
+            val redirect = (current as? WithRedirect)?.redirect ?: return current
+            val path = findContentPath(current)
+            if (!visited.add(path)) {
+                return null
+            }
+            // The redirect itself might not be validated yet, so its referencedContent is not set.
+            current = redirect.findReferencedContent(this, path) ?: return null
+        }
+    }
+
+    /**
+     * The ids which a link to a section of [page] can use, or null if they are not known. This is
+     * the case if (some of) the text of the page is not [Markdown], but comes from a template or
+     * the theme.
+     */
+    internal fun findSectionIds(page: ContentDef): Set<String>? {
+        // The content of a symlink is rendered at the location of the page.
+        val contents = generateSequence(followRedirects(page)) { (it as? WithContentSymlink)?.contentSymlink() }.toList()
+        val richText = contents.flatMap { content ->
+            metadataMap[content]?.let { richTextByPath[it.path] }.orEmpty()
+        }
+        if (richText.isEmpty() || richText.any { it !is Markdown }) {
+            return null
+        }
+        return richText.flatMap { (it as Markdown).sectionIds() }.toSet()
+    }
+
     /**
      * @see [AbstractPath.subPathDistance]
      */
@@ -352,13 +391,36 @@ data class LoaderContext @JvmOverloads constructor(
         val loader = ContentLoader(metadata.contentDefClass as KClass<ContentDef>)
         phase = LoaderPhase.Loading
         try {
-            val loadedContent = loader.reload(this, content, metadata)
+            val loadedContent = restoreOnFailure {
+                // The content and everything below it is loaded and registered again.
+                validators.removeAll { (path, _) -> path.startsWith(metadata.path) }
+                richTextByPath.keys.removeAll { it.startsWith(metadata.path) }
+                loader.reload(this, content, metadata)
+            }
             val newMetadataMap =
                     metadataMap + loadedContent.metadata.childrenMetadata + (loadedContent.content to loadedContent.metadata)
             finishedLoadingStartValidate(newMetadataMap)
         } catch (e: Exception) {
             phase = LoaderPhase.Error
             logger.error(e) { "Error while reloading content." }
+        }
+    }
+
+    /** Keeps the previous content if [load] fails, instead of a mix of previous and new content. */
+    private fun <T> restoreOnFailure(load: () -> T): T {
+        val previousContent = contentByPathMutable.toMap()
+        val previousValidators = validators.toList()
+        val previousRichText = richTextByPath.toMap()
+        try {
+            return load()
+        } catch (e: Exception) {
+            contentByPathMutable.clear()
+            contentByPathMutable.putAll(previousContent)
+            validators.clear()
+            validators.addAll(previousValidators)
+            richTextByPath.clear()
+            richTextByPath.putAll(previousRichText)
+            throw e
         }
     }
 
