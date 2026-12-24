@@ -28,6 +28,25 @@ Not sure yet, you tell me. Just call it dc2f for now.
     * Pebble
     * (Mustache.. TO BE REMOVED)
 
+## Links in Markdown
+
+Links to other pages use the content path, either relative to the page or starting with `/`.
+Add `#` and the id of a heading to link to a section:
+
+```markdown
+[Manual installation](../manual-install)
+[Update it](../manual-install#update-it)
+[Further down on this page](#further-down)
+```
+
+The build fails if the page or the section does not exist. For a section which is not a heading,
+write an anchor like `<a id="custom-anchor"></a>` in the Markdown of the page.
+
+If the text of a page is not only Markdown (templates, landing pages) or the page is a redirect,
+its sections are not known. The build then only logs a warning for links to a section of it.
+A landing page element counts as a page of its own for `#section` links. To link to
+another element, use the path of the landing page, e.g. `/#faq`.
+
 ## Drafts
 
 Add `draft: true` to the `_index.yml` of a page to keep it out of the website. The page and

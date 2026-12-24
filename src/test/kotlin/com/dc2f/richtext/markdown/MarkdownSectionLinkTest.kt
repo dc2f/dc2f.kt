@@ -1,0 +1,215 @@
+package com.dc2f.richtext.markdown
+
+import com.dc2f.*
+import com.dc2f.render.*
+import com.dc2f.richtext.Pebble
+import com.fasterxml.jackson.annotation.JacksonInject
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.*
+
+/** Links to a section of a page, checked against content which is actually loaded from disk. */
+class MarkdownSectionLinkTest {
+
+    interface SectionTestSite : Website<SectionTestPage>
+
+    @Nestable("page")
+    interface SectionTestPage : ContentBranchDef<SectionTestPage>, WithContentSymlink {
+        val title: String?
+        @set:JacksonInject("body")
+        var body: Markdown?
+        @set:JacksonInject("html")
+        var html: Pebble?
+        @set:JacksonInject("index")
+        var index: SectionTestPage?
+
+        override fun contentSymlink(): ContentDef? = index
+    }
+
+    private object TestTheme : Theme() {
+        override fun configure(config: ThemeConfig) {}
+
+        override fun renderLinkTitle(content: ContentDef): String? =
+            (content as SectionTestPage).title
+    }
+
+    @TempDir
+    lateinit var root: Path
+
+    private fun write(file: String, content: String) {
+        val path = root.resolve(file)
+        Files.createDirectories(path.parent)
+        Files.write(path, content.toByteArray())
+    }
+
+    /** Creates a site with a page `guide` which contains [markdown], and the page `manual` to link to. */
+    private fun writeSite(markdown: String) {
+        write("_index.yml", "name: Test")
+        // `guide` is loaded and validated before `manual`.
+        write("001.guide.page/_index.yml", "title: Guide")
+        write("001.guide.page/@body.md", markdown)
+        write("002.manual.page/_index.yml", "title: Manual")
+        write(
+            "002.manual.page/@body.md", """
+            # Manual
+
+            ## Update it
+
+            ## Update it
+
+            ## What's *new* in Übersicht?
+
+            <a id="custom-anchor"></a>
+            """.trimIndent()
+        )
+    }
+
+    private fun <T> load(process: (LoaderContext) -> T): T =
+        ContentLoader(SectionTestSite::class).load(root) { _, context -> process(context) }
+
+    private fun LoaderContext.page(path: String) =
+        contentByPath.getValue(ContentPath.parse(path)) as SectionTestPage
+
+    private fun LoaderContext.renderContext(node: ContentDef): RenderContext<ContentDef> {
+        val out = AppendableOutput(StringBuilder())
+        return InMemoryRenderContext(
+            BaseRenderContextData(
+                node = node,
+                metadata = metadata.getValue(node),
+                theme = TestTheme,
+                out = out,
+                renderer = SinglePageStreamRenderer(TestTheme, this, UrlConfig(), out, root),
+                forOutputType = OutputType.html
+            ),
+            null
+        )
+    }
+
+    private fun renderGuide(markdown: String): String {
+        writeSite(markdown)
+        return load { context ->
+            val guide = context.page("guide")
+            guide.body!!.renderedContent(context.renderContext(guide)).trim()
+        }
+    }
+
+    private fun validationError(markdown: String): String {
+        writeSite(markdown)
+        return assertFailsWith<IllegalArgumentException> { load { } }.message.orEmpty()
+    }
+
+    private fun assertMessage(message: String, vararg expected: String) =
+        expected.forEach { assertTrue(message.contains(it), "expected '$it' in: $message") }
+
+    @Test
+    fun linkWithoutSection() {
+        assertEquals(
+            """<p><a href="/manual/" title="Manual">Update</a></p>""",
+            renderGuide("[Update](../manual)")
+        )
+    }
+
+    @Test
+    fun sectionOfAnotherPage() {
+        assertEquals(
+            """<p><a href="/manual/#update-it" title="Manual">Update</a></p>""",
+            renderGuide("[Update](../manual#update-it)")
+        )
+        assertEquals(
+            """<p><a href="/manual/#update-it" title="Manual">Update</a></p>""",
+            renderGuide("[Update](/manual#update-it)")
+        )
+    }
+
+    @Test
+    fun sectionIdsAreTheRenderedOnes() {
+        writeSite("Nothing")
+        val rendered = load { context ->
+            val manual = context.page("manual")
+            manual.body!!.renderedContent(context.renderContext(manual))
+        }
+        val ids = Regex("id=\"([^\"]+)\"").findAll(rendered).map { it.groupValues[1] }.toList()
+        assertEquals(5, ids.size, rendered)
+
+        ids.forEach { id ->
+            assertMessage(renderGuide("[link](../manual#$id)"), "href=\"/manual/#$id\"")
+        }
+    }
+
+    @Test
+    fun percentEncodedSection() {
+        assertMessage(
+            renderGuide("[link](../manual#whats-new-in-%C3%BCbersicht)"),
+            "href=\"/manual/#whats-new-in-%C3%BCbersicht\""
+        )
+    }
+
+    @Test
+    fun sectionOfTheSamePage() {
+        assertMessage(
+            renderGuide("[Down](#further-down)\n\n## Further down"),
+            """<a href="#further-down">Down</a>"""
+        )
+    }
+
+    @Test
+    fun sectionOfTheSamePageInASummary() {
+        writeSite("[Down](#further-down)\n\n## Further down")
+        load { context ->
+            // Like a list of articles, which is rendered on another page.
+            val list = context.renderContext(context.rootNode)
+            assertMessage(context.page("guide").body!!.summary(list), "href=\"/guide/#further-down\"")
+        }
+    }
+
+    @Test
+    fun unknownPageWithSection() {
+        assertMessage(validationError("[x](../missing#update-it)"), "guide", "Invalid link to {../missing#update-it}")
+    }
+
+    @Test
+    fun unknownSection() {
+        assertMessage(
+            validationError("[x](../manual#delete-it)"),
+            "guide", "Invalid link to {../manual#delete-it}", "no section 'delete-it' in 'manual'", "update-it, update-it-1"
+        )
+        assertMessage(
+            validationError("[x](#delete-it)\n\n## Something"),
+            "Invalid link to {#delete-it}", "no section 'delete-it' in 'guide'", "something"
+        )
+        assertMessage(validationError("[x](../manual#100%-new)"), "no section '100%-new' in 'manual'")
+    }
+
+    @Test
+    fun missingSectionName() {
+        assertMessage(validationError("[x](../manual#)"), "Invalid link to {../manual#}")
+        assertMessage(validationError("[x](#)"), "Invalid link to {#}")
+    }
+
+    @Test
+    fun sectionOfAFolderIsLookedUpInItsIndex() {
+        write("003.folder.page/_index.yml", "title: Folder")
+        write("003.folder.page/@index.page/@body.md", "## Overview")
+
+        assertMessage(renderGuide("[x](../folder#overview)"), "href=\"/folder/#overview\"")
+        assertMessage(validationError("[x](../folder#missing)"), "no section 'missing' in 'folder'")
+    }
+
+    @Test
+    fun sectionIsNotCheckedIfThePageIsNotOnlyMarkdown() {
+        write("003.template.page/@html.peb", "<h2 id=\"faq\">FAQ</h2>")
+        write("004.empty.page/_index.yml", "title: Built by the theme")
+
+        assertMessage(renderGuide("[x](../template#faq)"), "href=\"/template/#faq\"")
+        assertMessage(renderGuide("[x](../empty#faq)"), "href=\"/empty/#faq\"")
+    }
+
+    @Test
+    fun otherLinksAreKept() {
+        assertEquals(
+            """<p><a href="https://example.com/a#b">x</a> <a href="mailto:a@example.com">y</a></p>""",
+            renderGuide("[x](https://example.com/a#b) [y](mailto:a@example.com)")
+        )
+    }
+}

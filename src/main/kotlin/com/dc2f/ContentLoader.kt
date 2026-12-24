@@ -5,6 +5,8 @@ import com.dc2f.git.GitInfoLoaderCmd
 import com.dc2f.loader.ContentDefPropertyReflectionNested
 import com.dc2f.loader.ContentDefReflection
 import com.dc2f.loader.TolerantZonedDateTime
+import com.dc2f.richtext.RichText
+import com.dc2f.richtext.markdown.Markdown
 import com.dc2f.richtext.markdown.ValidationRequired
 import com.dc2f.util.CacheUtil
 import com.dc2f.util.Timing
@@ -280,6 +282,8 @@ data class LoaderContext @JvmOverloads constructor(
     private lateinit var metadataMap: Map<ObjectDef, ContentDefMetadata>
     val metadata get() = metadataMap
     private val contentByFsPath = mutableMapOf<Path, ContentPath>()
+    /** The rich text of each content, without the rich text of its children. */
+    private val richTextByContent = IdentityHashMap<ContentDef, MutableList<RichText>>()
     internal val lastLoadingDuration = Timing("loading")
     internal val lastVerifyDuration = Timing("verify")
 
@@ -311,6 +315,9 @@ data class LoaderContext @JvmOverloads constructor(
                 logger.trace { "putting fs path ${parent.metadata.fsPath.toAbsolutePath()}"}
                 contentByFsPath.putIfAbsent(parent.metadata.fsPath.toAbsolutePath(), parent.metadata.path)
             }
+            if (content is RichText) {
+                richTextByContent.getOrPut(parent.content) { mutableListOf() }.add(content)
+            }
             if (content is ValidationRequired) {
                 validatorsCollector.add { loaderContext: LoaderContext ->
                     content.validate(loaderContext, parent)?.let { "${parent.metadata.path} (${parent.metadata.fsPath}): $it" }
@@ -337,6 +344,24 @@ data class LoaderContext @JvmOverloads constructor(
         requireNotNull(metadataMap[content]) {
             "Unable to find path for content ${content.toStringReflective(maxDepth = 2)}"
         }.path
+    }
+
+    /**
+     * The ids which a link to a section of [page] can use, or null if they are not known. This is
+     * the case if the page redirects somewhere else, or if (some of) its text is not [Markdown],
+     * but comes from a template or the theme.
+     */
+    internal fun findSectionIds(page: ContentDef): Set<String>? {
+        // The content of a symlink is rendered at the location of the page.
+        val contents = generateSequence(page) { (it as? WithContentSymlink)?.contentSymlink() }.toList()
+        if (contents.any { (it as? WithRedirect)?.redirect != null }) {
+            return null
+        }
+        val richText = contents.flatMap { richTextByContent[it].orEmpty() }
+        if (richText.isEmpty() || richText.any { it !is Markdown }) {
+            return null
+        }
+        return richText.flatMap { (it as Markdown).sectionIds() }.toSet()
     }
 
     /**
