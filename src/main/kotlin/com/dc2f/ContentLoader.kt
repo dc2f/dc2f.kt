@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.*
 import com.fasterxml.jackson.databind.introspect.AnnotatedMember
 import com.fasterxml.jackson.databind.introspect.AnnotatedMethod
 import com.fasterxml.jackson.databind.module.SimpleModule
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import com.fasterxml.jackson.module.mrbean.AbstractTypeMaterializer
@@ -48,6 +49,14 @@ import kotlin.streams.toList
 
 val PROPERTY_CHILDREN = ContentBranchDef<*>::children.name
 val INDEX_YAML_NAME = "_index.yml"
+
+/**
+ * `draft: true` in an `_index.yml` leaves out that content and everything below it. It is not
+ * even validated, so a draft may be incomplete. Set the environment variable
+ * [ENV_INCLUDE_DRAFTS] to `true` to load drafts like any other content.
+ */
+const val PROPERTY_DRAFT = "draft"
+const val ENV_INCLUDE_DRAFTS = "DC2F_DRAFTS"
 
 private val logger = KotlinLogging.logger {}
 
@@ -235,8 +244,10 @@ class ContentDefMetadata(
     }
 }
 
-data class LoaderContext(
-    val root: Path
+data class LoaderContext @JvmOverloads constructor(
+    val root: Path,
+    /** Whether content marked as [PROPERTY_DRAFT] is loaded or left out. */
+    val includeDrafts: Boolean = false
 ) : Closeable {
 
     enum class LoaderPhase {
@@ -374,7 +385,10 @@ data class ContentDefChild<T: ObjectDef>(
     val isProperty: Boolean
 )
 
-class ContentLoader<T : ContentDef>(private val klass: KClass<T>) {
+class ContentLoader<T : ContentDef> @JvmOverloads constructor(
+    private val klass: KClass<T>,
+    private val includeDrafts: Boolean = System.getenv(ENV_INCLUDE_DRAFTS) == "true"
+) {
 
     companion object {
 
@@ -446,7 +460,7 @@ class ContentLoader<T : ContentDef>(private val klass: KClass<T>) {
     fun findPropertyTypes() = availablePropertyTypes
 
     fun <RET> load(dir: Path, process: (content: LoadedContent<T>, context: LoaderContext) -> RET): RET =
-        LoaderContext(dir).use { context ->
+        LoaderContext(dir, includeDrafts).use { context ->
             process(
                 load(context, dir),
                 context
@@ -462,7 +476,7 @@ class ContentLoader<T : ContentDef>(private val klass: KClass<T>) {
             }
 
     fun loadWithoutClose(dir: Path): Pair<LoadedContent<T>, LoaderContext> {
-        val context = LoaderContext(dir)
+        val context = LoaderContext(dir, includeDrafts)
         try {
             return load(context, dir) to context
         } catch (e: Exception) {
@@ -477,6 +491,30 @@ class ContentLoader<T : ContentDef>(private val klass: KClass<T>) {
                 content.replace(it.content)
             }
         }
+
+    private fun readIndexYaml(dir: Path): JsonNode {
+        val idxYml = dir.resolve(INDEX_YAML_NAME)
+        // Make _index.yml optional, if there are no required (non nestable) attributes.
+        val fileContent = if (Files.exists(idxYml)) {
+            Files.readAllBytes(idxYml)
+        } else {
+            "{}".toByteArray()
+        }
+        return try {
+            objectMapper.readTree(fileContent)
+        } catch (e: Exception) {
+            throw Exception("Error while parsing $idxYml: ${e.message}", e)
+        }
+    }
+
+    private fun isDraft(dir: Path, tree: JsonNode): Boolean {
+        val draft = tree.get(PROPERTY_DRAFT) ?: return false
+        // Anything else, like a quoted 'true', would otherwise publish the draft.
+        require(draft.isBoolean) {
+            "$PROPERTY_DRAFT must be true or false in ${dir.resolve(INDEX_YAML_NAME)}, but was $draft"
+        }
+        return draft.booleanValue()
+    }
 
     private fun _load(context: LoaderContext, dir: Path, contentPath: ContentPath, comment: String?): LoadedContent<T> {
         require(Files.isDirectory(dir)) { "Not a valid directory: ${dir.toAbsolutePath()}" }
@@ -531,6 +569,11 @@ class ContentLoader<T : ContentDef>(private val klass: KClass<T>) {
                     }
                 }
 
+                if (!context.includeDrafts && isDraft(child, readIndexYaml(child))) {
+                    logger.info { "Leaving out draft $child" }
+                    return@map null
+                }
+
                 requireNotNull(slug)
                 requireNotNull((reflection.property[propertyName] as? ContentDefPropertyReflectionNested)?.allowedTypesClasses?.get(typeIdentifier)) {
                     "Unable to fetch type for $propertyName and $typeIdentifier for $child -- ${reflection.property[propertyName]}"
@@ -583,13 +626,12 @@ class ContentLoader<T : ContentDef>(private val klass: KClass<T>) {
 
         }
 
-        // Make _index.yml optional, if there are no required (non nestable) attributes.
-        val fileContent = if (Files.exists(idxYml)) {
-            Files.readAllBytes(idxYml)
-        } else {
-            "{}".toByteArray()
+        val tree = readIndexYaml(dir)
+        require(!contentPath.isRoot || !isDraft(dir, tree)) { "The root content can't be a draft: $idxYml" }
+        if (PROPERTY_DRAFT !in reflection.property) {
+            // Handled by the loader, so content types don't have to declare it.
+            (tree as? ObjectNode)?.remove(PROPERTY_DRAFT)
         }
-        val tree = objectMapper.readTree(fileContent)
 
         val obj = try {
             objectMapper.reader(injectableValues)

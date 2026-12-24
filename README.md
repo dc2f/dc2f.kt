@@ -28,6 +28,14 @@ Not sure yet, you tell me. Just call it dc2f for now.
     * Pebble
     * (Mustache.. TO BE REMOVED)
 
+## Drafts
+
+Add `draft: true` to the `_index.yml` of a page to keep it out of the website. The page and
+everything below it is not loaded at all, so it is missing from lists, feeds and the sitemap,
+and it may be incomplete. Linking to a draft from a published page fails the build.
+
+To preview drafts, set `DC2F_DRAFTS=true` when running `serve` or `build`.
+
 ## Things Todo Someday
 
 * Multilingual support
