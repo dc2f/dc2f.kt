@@ -240,10 +240,54 @@ class MarkdownSectionLinkTest {
         }
 
     @Test
-    fun sectionOfARedirectIsKeptButNotChecked() {
-        write("003.moved.page/_index.yml", "redirect: /manual")
+    fun sectionOfARedirectIsLookedUpInItsTarget() {
+        // The redirects are validated after the links to them.
+        write("003.moved.page/_index.yml", "redirect: ../moved-again")
+        write("004.moved-again.page/_index.yml", "redirect: /manual")
         assertMessage(renderGuide("[x](../moved#update-it)"), "href=\"/manual/#update-it\"")
-        assertMessage(renderGuide("[x](../moved#not-checked)"), "href=\"/manual/#not-checked\"")
+        assertMessage(validationError("[x](../moved#missing)"), "no section 'missing' in 'moved'", "update-it")
+    }
+
+    @Test
+    fun redirectLoopIsNotFollowedForever() {
+        write("003.a.page/_index.yml", "redirect: /b")
+        write("004.b.page/_index.yml", "redirect: /a")
+        writeSite("[x](../a#section)")
+        load { }
+    }
+
+    @Test
+    fun trailingSlash() {
+        assertMessage(renderGuide("[x](../manual/)"), "href=\"/manual/\"")
+        assertMessage(renderGuide("[x](../manual/#update-it)"), "href=\"/manual/#update-it\"")
+        assertMessage(renderGuide("[x](/manual/#update-it)"), "href=\"/manual/#update-it\"")    }
+
+    @Test
+    fun relativeLinkInASummary() {
+        write("003.folder.page/_index.yml", "title: Folder")
+        write("003.folder.page/001.child.page/@body.md", "[x](../sibling)")
+        write("003.folder.page/002.sibling.page/_index.yml", "title: Sibling")
+        writeSite("Nothing")
+        load { context ->
+            // Relative to the page the summary belongs to, not to the page which shows it.
+            val list = context.renderContext(context.page("folder"))
+            assertMessage(
+                context.page("folder/child").body!!.summary(list),
+                "href=\"/folder/sibling/\""
+            )
+        }
+    }
+
+    @Test
+    fun htmlAnchors() {
+        assertMessage(renderGuide("[x](#a)\n\n<div id=a>text</div>"), "href=\"#a\"")
+        assertMessage(renderGuide("[x](#a)\n\ntext <a class=\"b\" name=\"a\"></a>"), "href=\"#a\"")
+        assertMessage(validationError("[x](#a)\n\n<input name=\"a\">"), "no section 'a' in 'guide'")
+    }
+
+    @Test
+    fun linkWithQuery() {
+        assertMessage(validationError("[x](../manual?a=b#update-it)"), "Invalid link to {../manual?a=b#update-it}")
     }
 
     @Test

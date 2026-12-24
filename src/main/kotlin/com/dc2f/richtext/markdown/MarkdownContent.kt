@@ -108,6 +108,10 @@ class Dc2fLinkResolver(val context: LinkResolverBasicContext): LinkResolver {
                     throw ValidationException("Invalid link to {${link.url}}: the name of the section is missing.")
                 }
 
+                if (pageUrl.contains('?')) {
+                    throw ValidationException("Invalid link to {${link.url}}: a link to a page can't have a query.")
+                }
+
                 if (section != null && pageUrl.isEmpty()) {
                     if (renderContext == null) {
                         (parent as? ContentDef)?.let { validateSection(loaderContext, link, it, section) }
@@ -283,7 +287,8 @@ class Markdown @JsonCreator(mode = JsonCreator.Mode.DELEGATING) constructor(
             ).build()
         }
 
-        private val HTML_ID = Regex("""\sid\s*=\s*["']?([^"'\s>]+)""")
+        /** `id="…"` of any HTML element, or `<a name="…">`. */
+        private val HTML_ID = Regex("""(?:\sid|<a\s(?:[^>]*\s)?name)\s*=\s*["']?([^"'\s>]+)""")
     }
 
     /** The content this markdown belongs to, known after validation. */
@@ -320,7 +325,8 @@ class Markdown @JsonCreator(mode = JsonCreator.Mode.DELEGATING) constructor(
         HtmlRenderer.builder(
             MutableDataSet(options)
                 .set(LOADER_CONTEXT, loaderContext)
-                .set(PARENT, renderContext?.node)
+                // Relative links are validated against the page of the markdown, so resolve them the same way.
+                .set(PARENT, sectionPage ?: renderContext?.node)
                 .set(RENDER_CONTEXT, renderContext)
                 .set(SECTION_PAGE, sectionPage)
                 .set(HtmlRenderer.NO_P_TAGS_USE_BR, asInlineContent)

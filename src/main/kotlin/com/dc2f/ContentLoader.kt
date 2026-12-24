@@ -178,7 +178,7 @@ open class AbstractPath<T: AbstractPath<T>>
             return ContentPath.parse(relativePath)
         }
         return ContentPath.fromPathComponents((pathComponents +
-            relativePath.decodedPathComponents)
+            relativePath.trimEnd('/').decodedPathComponents)
             .fold(listOf<String>()) { acc, item ->
                 acc.let {
                     when(item) {
@@ -346,17 +346,29 @@ data class LoaderContext @JvmOverloads constructor(
         }.path
     }
 
+    /** The page where a link to [page] ends up, or null if its redirects lead nowhere. */
+    private fun followRedirects(page: ContentDef): ContentDef? {
+        val visited = mutableSetOf<ContentPath>()
+        var current = page
+        while (true) {
+            val redirect = (current as? WithRedirect)?.redirect ?: return current
+            val path = findContentPath(current)
+            if (!visited.add(path)) {
+                return null
+            }
+            // The redirect itself might not be validated yet, so its referencedContent is not set.
+            current = redirect.findReferencedContent(this, path) ?: return null
+        }
+    }
+
     /**
      * The ids which a link to a section of [page] can use, or null if they are not known. This is
-     * the case if the page redirects somewhere else, or if (some of) its text is not [Markdown],
-     * but comes from a template or the theme.
+     * the case if (some of) the text of the page is not [Markdown], but comes from a template or
+     * the theme.
      */
     internal fun findSectionIds(page: ContentDef): Set<String>? {
         // The content of a symlink is rendered at the location of the page.
-        val contents = generateSequence(page) { (it as? WithContentSymlink)?.contentSymlink() }.toList()
-        if (contents.any { (it as? WithRedirect)?.redirect != null }) {
-            return null
-        }
+        val contents = generateSequence(followRedirects(page)) { (it as? WithContentSymlink)?.contentSymlink() }.toList()
         val richText = contents.flatMap { content ->
             metadataMap[content]?.let { richTextByPath[it.path] }.orEmpty()
         }
