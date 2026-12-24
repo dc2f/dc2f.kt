@@ -15,7 +15,7 @@ class MarkdownSectionLinkTest {
     interface SectionTestSite : Website<SectionTestPage>
 
     @Nestable("page")
-    interface SectionTestPage : ContentBranchDef<SectionTestPage>, WithContentSymlink {
+    interface SectionTestPage : ContentBranchDef<SectionTestPage>, WithContentSymlink, WithRedirect {
         val title: String?
         @set:JacksonInject("body")
         var body: Markdown?
@@ -194,6 +194,56 @@ class MarkdownSectionLinkTest {
 
         assertMessage(renderGuide("[x](../folder#overview)"), "href=\"/folder/#overview\"")
         assertMessage(validationError("[x](../folder#missing)"), "no section 'missing' in 'folder'")
+    }
+
+    /** Renames the section `overview` in the index page of a folder to `summary`, and reloads it. */
+    private fun renameSectionInFolderIndex(guide: String, afterReload: (LoaderContext) -> Unit) {
+        writeSite(guide)
+        write("003.folder.page/@index.page/@body.md", "## Overview")
+        val (_, context) = ContentLoader(SectionTestSite::class).loadWithoutClose(root)
+        context.use {
+            write("003.folder.page/@index.page/@body.md", "## Summary")
+            // Like the development server, which only reloads the page which was changed.
+            it.reload(it.page("folder/@index"))
+            afterReload(it)
+        }
+    }
+
+    @Test
+    fun removedSectionIsNoticedAfterReload() =
+        renameSectionInFolderIndex("[x](../folder#overview)") { context ->
+            assertEquals(LoaderContext.LoaderPhase.Error, context.phase)
+
+            // The previous text of the page must not be validated any more.
+            write("001.guide.page/@body.md", "[x](../folder#summary)")
+            context.reload(context.page("guide"))
+            assertEquals(LoaderContext.LoaderPhase.Finished, context.phase)
+        }
+
+    @Test
+    fun sectionAndLinkOnTheSamePageAreRenamedTogether() {
+        writeSite("[x](#before)\n\n## Before")
+        val (_, context) = ContentLoader(SectionTestSite::class).loadWithoutClose(root)
+        context.use {
+            write("001.guide.page/@body.md", "[x](#after)\n\n## After")
+            it.reload(it.page("guide"))
+            assertEquals(LoaderContext.LoaderPhase.Finished, it.phase)
+        }
+    }
+
+    @Test
+    fun addedSectionIsKnownAfterReload() =
+        renameSectionInFolderIndex("Nothing") { context ->
+            write("001.guide.page/@body.md", "[x](../folder#summary)")
+            context.reload(context.page("guide"))
+            assertEquals(LoaderContext.LoaderPhase.Finished, context.phase)
+        }
+
+    @Test
+    fun sectionOfARedirectIsKeptButNotChecked() {
+        write("003.moved.page/_index.yml", "redirect: /manual")
+        assertMessage(renderGuide("[x](../moved#update-it)"), "href=\"/manual/#update-it\"")
+        assertMessage(renderGuide("[x](../moved#not-checked)"), "href=\"/manual/#not-checked\"")
     }
 
     @Test

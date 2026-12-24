@@ -39,8 +39,9 @@ Add `#` and the id of a heading to link to a section:
 [Further down on this page](#further-down)
 ```
 
-The build fails if the page or the section does not exist. For a section which is not a heading,
-write an anchor like `<a id="custom-anchor"></a>` in the Markdown of the page.
+The build fails if the page or the section does not exist. Only headings and `id` attributes in
+the Markdown of the page itself count, not those added by the theme or by `{{render …/}}`. To link
+to something else, write an anchor like `<a id="custom-anchor"></a>` in the Markdown of the page.
 
 If the text of a page is not only Markdown (templates, landing pages) or the page is a redirect,
 its sections are not known. The build then only logs a warning for links to a section of it.

@@ -276,14 +276,14 @@ data class LoaderContext @JvmOverloads constructor(
 
     private val contentByPathMutable = mutableMapOf<ContentPath, ContentDef>()
     val contentByPath get(): Map<ContentPath, ContentDef> = contentByPathMutable
-    private val validatorsCollector: MutableList<(loaderContext: LoaderContext) -> String?> = mutableListOf()
-    private val validators get(): List<(loaderContext: LoaderContext) -> String?> = validatorsCollector
+    /** Validators, with the path of the content they belong to. */
+    private val validators = mutableListOf<Pair<ContentPath, (loaderContext: LoaderContext) -> String?>>()
     val registeredContent = mutableSetOf<ObjectDef>()
     private lateinit var metadataMap: Map<ObjectDef, ContentDefMetadata>
     val metadata get() = metadataMap
     private val contentByFsPath = mutableMapOf<Path, ContentPath>()
     /** The rich text of each content, without the rich text of its children. */
-    private val richTextByContent = IdentityHashMap<ContentDef, MutableList<RichText>>()
+    private val richTextByPath = mutableMapOf<ContentPath, MutableList<RichText>>()
     internal val lastLoadingDuration = Timing("loading")
     internal val lastVerifyDuration = Timing("verify")
 
@@ -316,12 +316,12 @@ data class LoaderContext @JvmOverloads constructor(
                 contentByFsPath.putIfAbsent(parent.metadata.fsPath.toAbsolutePath(), parent.metadata.path)
             }
             if (content is RichText) {
-                richTextByContent.getOrPut(parent.content) { mutableListOf() }.add(content)
+                richTextByPath.getOrPut(parent.metadata.path) { mutableListOf() }.add(content)
             }
             if (content is ValidationRequired) {
-                validatorsCollector.add { loaderContext: LoaderContext ->
+                validators.add(parent.metadata.path to { loaderContext: LoaderContext ->
                     content.validate(loaderContext, parent)?.let { "${parent.metadata.path} (${parent.metadata.fsPath}): $it" }
-                }
+                })
             }
             true
         } else { false}
@@ -329,7 +329,7 @@ data class LoaderContext @JvmOverloads constructor(
     internal fun finishedLoadingStartValidate(metadataMap: Map<ObjectDef, ContentDefMetadata>) {
         this.metadataMap = metadataMap
         phase = LoaderPhase.Validating
-        validators.mapNotNull { it(this) }
+        validators.mapNotNull { (_, validate) -> validate(this) }
             .also { errors ->
                 if (errors.isNotEmpty()) {
                     throw IllegalArgumentException("Error validating content. $errors")
@@ -357,7 +357,9 @@ data class LoaderContext @JvmOverloads constructor(
         if (contents.any { (it as? WithRedirect)?.redirect != null }) {
             return null
         }
-        val richText = contents.flatMap { richTextByContent[it].orEmpty() }
+        val richText = contents.flatMap { content ->
+            metadataMap[content]?.let { richTextByPath[it.path] }.orEmpty()
+        }
         if (richText.isEmpty() || richText.any { it !is Markdown }) {
             return null
         }
@@ -377,6 +379,9 @@ data class LoaderContext @JvmOverloads constructor(
         val loader = ContentLoader(metadata.contentDefClass as KClass<ContentDef>)
         phase = LoaderPhase.Loading
         try {
+            // The content and everything below it is loaded and registered again.
+            validators.removeAll { (path, _) -> path.startsWith(metadata.path) }
+            richTextByPath.keys.removeAll { it.startsWith(metadata.path) }
             val loadedContent = loader.reload(this, content, metadata)
             val newMetadataMap =
                     metadataMap + loadedContent.metadata.childrenMetadata + (loadedContent.content to loadedContent.metadata)
