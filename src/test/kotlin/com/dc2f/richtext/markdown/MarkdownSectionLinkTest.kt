@@ -260,7 +260,8 @@ class MarkdownSectionLinkTest {
     fun trailingSlash() {
         assertMessage(renderGuide("[x](../manual/)"), "href=\"/manual/\"")
         assertMessage(renderGuide("[x](../manual/#update-it)"), "href=\"/manual/#update-it\"")
-        assertMessage(renderGuide("[x](/manual/#update-it)"), "href=\"/manual/#update-it\"")    }
+        assertMessage(renderGuide("[x](/manual/#update-it)"), "href=\"/manual/#update-it\"")
+    }
 
     @Test
     fun relativeLinkInASummary() {
