@@ -391,16 +391,36 @@ data class LoaderContext @JvmOverloads constructor(
         val loader = ContentLoader(metadata.contentDefClass as KClass<ContentDef>)
         phase = LoaderPhase.Loading
         try {
-            // The content and everything below it is loaded and registered again.
-            validators.removeAll { (path, _) -> path.startsWith(metadata.path) }
-            richTextByPath.keys.removeAll { it.startsWith(metadata.path) }
-            val loadedContent = loader.reload(this, content, metadata)
+            val loadedContent = restoreOnFailure {
+                // The content and everything below it is loaded and registered again.
+                validators.removeAll { (path, _) -> path.startsWith(metadata.path) }
+                richTextByPath.keys.removeAll { it.startsWith(metadata.path) }
+                loader.reload(this, content, metadata)
+            }
             val newMetadataMap =
                     metadataMap + loadedContent.metadata.childrenMetadata + (loadedContent.content to loadedContent.metadata)
             finishedLoadingStartValidate(newMetadataMap)
         } catch (e: Exception) {
             phase = LoaderPhase.Error
             logger.error(e) { "Error while reloading content." }
+        }
+    }
+
+    /** Keeps the previous content if [load] fails, instead of a mix of previous and new content. */
+    private fun <T> restoreOnFailure(load: () -> T): T {
+        val previousContent = contentByPathMutable.toMap()
+        val previousValidators = validators.toList()
+        val previousRichText = richTextByPath.toMap()
+        try {
+            return load()
+        } catch (e: Exception) {
+            contentByPathMutable.clear()
+            contentByPathMutable.putAll(previousContent)
+            validators.clear()
+            validators.addAll(previousValidators)
+            richTextByPath.clear()
+            richTextByPath.putAll(previousRichText)
+            throw e
         }
     }
 

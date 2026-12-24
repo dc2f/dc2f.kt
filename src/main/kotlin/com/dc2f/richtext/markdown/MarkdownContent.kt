@@ -288,7 +288,10 @@ class Markdown @JsonCreator(mode = JsonCreator.Mode.DELEGATING) constructor(
         }
 
         /** `id="…"` of any HTML element, or `<a name="…">`. */
-        private val HTML_ID = Regex("""(?:\sid|<a\s(?:[^>]*\s)?name)\s*=\s*["']?([^"'\s>]+)""")
+        private val HTML_ID = Regex(
+            """(?:\sid|<a\s(?:[^>]*\s)?name)\s*=\s*["']?([^"'\s>]+)""",
+            RegexOption.IGNORE_CASE
+        )
     }
 
     /** The content this markdown belongs to, known after validation. */

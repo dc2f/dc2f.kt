@@ -283,7 +283,45 @@ class MarkdownSectionLinkTest {
     fun htmlAnchors() {
         assertMessage(renderGuide("[x](#a)\n\n<div id=a>text</div>"), "href=\"#a\"")
         assertMessage(renderGuide("[x](#a)\n\ntext <a class=\"b\" name=\"a\"></a>"), "href=\"#a\"")
+        assertMessage(renderGuide("[x](#a)\n\n<DIV ID=\"a\">text</DIV>"), "href=\"#a\"")
         assertMessage(validationError("[x](#a)\n\n<input name=\"a\">"), "no section 'a' in 'guide'")
+    }
+
+    @Test
+    fun sectionsAreStillKnownAfterAFailedReload() {
+        writeSite("Nothing")
+        val (_, context) = ContentLoader(SectionTestSite::class).loadWithoutClose(root)
+        context.use {
+            write("002.manual.page/_index.yml", "title: [")
+            it.reload(it.page("manual"))
+            assertEquals(LoaderContext.LoaderPhase.Error, it.phase)
+
+            write("001.guide.page/@body.md", "[x](../manual#missing)")
+            it.reload(it.page("guide"))
+            assertEquals(LoaderContext.LoaderPhase.Error, it.phase)
+
+            write("001.guide.page/@body.md", "[x](../manual#update-it)")
+            it.reload(it.page("guide"))
+            assertEquals(LoaderContext.LoaderPhase.Finished, it.phase)
+        }
+    }
+
+    @Test
+    fun childCanBeFixedAfterAFailedReloadOfItsFolder() {
+        writeSite("Nothing")
+        write("003.folder.page/001.first.page/_index.yml", "title: First")
+        write("003.folder.page/002.second.page/_index.yml", "title: Second")
+        val (_, context) = ContentLoader(SectionTestSite::class).loadWithoutClose(root)
+        context.use {
+            write("003.folder.page/001.first.page/@body.md", "[x](../second)")
+            write("003.folder.page/002.second.page/_index.yml", "title: [")
+            it.reload(it.page("folder"))
+            assertEquals(LoaderContext.LoaderPhase.Error, it.phase)
+
+            write("003.folder.page/002.second.page/_index.yml", "title: Fixed")
+            it.reload(it.page("folder/second"))
+            assertEquals(LoaderContext.LoaderPhase.Finished, it.phase)
+        }
     }
 
     @Test
@@ -306,5 +344,7 @@ class MarkdownSectionLinkTest {
             """<p><a href="https://example.com/a#b">x</a> <a href="mailto:a@example.com">y</a></p>""",
             renderGuide("[x](https://example.com/a#b) [y](mailto:a@example.com)")
         )
+        assertMessage(renderGuide("[x](@node.title)"), "<a href=\"Guide\">x</a>")
+        assertMessage(renderGuide("[TOC]\n\n# First"), "md-toc", "<a href=\"#first\">First</a>")
     }
 }
