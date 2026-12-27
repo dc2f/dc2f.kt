@@ -44,7 +44,10 @@ class GitInfoLoaderCmd(
             "--no-merges",
             "--format=format:%x1e%H%x1f%h%x1f%s%x1f%aN%x1f%aE%x1f%ai",
             "HEAD"
-        ).start()
+        )
+            // Nothing reads the errors here, so they must not fill a pipe either.
+            .redirectError(ProcessBuilder.Redirect.INHERIT)
+            .start()
         val fmt = DateTimeFormatterBuilder()
             .append(DateTimeFormatter.ISO_DATE)
             .appendLiteral(' ')
@@ -56,9 +59,11 @@ class GitInfoLoaderCmd(
             .appendLiteral(' ')
             .appendOffset("+HHMM", "Z")
             .toFormatter()
-        p.waitFor()
+        // Read before waiting. Git can't finish while the pipe is full, which
+        // takes about 64 KB, a few hundred commits.
         val text = p.inputStream.reader().readText()
             .trim('\n', '\u001e', '\'')
+        p.waitFor()
         return text.splitToSequence('\u001e').map { commit ->
             val lines = commit.split('\n')
             val fields = lines[0].split('\u001f')
